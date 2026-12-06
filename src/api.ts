@@ -29,9 +29,10 @@ export const api = {
 
   exportExamWord: (folder: string, requests: ExamRowRequest[], outputPath: string) =>
     invoke<ExportSummary>("export_exam_word", { folder, requests, outputPath }),
-  exportExamStructureCsv: (path: string, rows: ExamStructureRow[]) =>
-    invoke<void>("export_exam_structure_csv", { path, rows }),
-  importExamStructureCsv: (path: string) => invoke<ExamStructureRow[]>("import_exam_structure_csv", { path }),
+  exportExamStructureCsv: (path: string, rows: ExamStructureRow[], cover: CoverInfo) =>
+    invoke<void>("export_exam_structure_csv", { path, rows, cover }),
+  importExamStructureCsv: (path: string) =>
+    invoke<{ rows: ExamStructureRow[]; cover: CoverInfo }>("import_exam_structure_csv", { path }),
 
   exportEssayStructureCsv: (path: string, rows: EssayStructureRow[], cover: CoverInfo) =>
     invoke<void>("export_essay_structure_csv", { path, rows, cover }),

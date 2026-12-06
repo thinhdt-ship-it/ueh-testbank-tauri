@@ -168,13 +168,20 @@ pub fn export_exam_word(folder: String, requests: Vec<ExamRowRequest>, output_pa
 }
 
 #[tauri::command]
-pub fn export_exam_structure_csv(path: String, rows: Vec<ExamStructureRow>) -> Result<(), String> {
-    exam_structure_csv::export(&path, &rows)
+pub fn export_exam_structure_csv(path: String, rows: Vec<ExamStructureRow>, cover: CoverInfo) -> Result<(), String> {
+    exam_structure_csv::export(&path, &rows, &cover)
+}
+
+#[derive(serde::Serialize)]
+pub struct ExamStructureImport {
+    pub rows: Vec<ExamStructureRow>,
+    pub cover: CoverInfo,
 }
 
 #[tauri::command]
-pub fn import_exam_structure_csv(path: String) -> Result<Vec<ExamStructureRow>, String> {
-    exam_structure_csv::import(&path)
+pub fn import_exam_structure_csv(path: String) -> Result<ExamStructureImport, String> {
+    let (rows, cover) = exam_structure_csv::import(&path)?;
+    Ok(ExamStructureImport { rows, cover })
 }
 
 #[derive(serde::Serialize)]

@@ -356,11 +356,34 @@ fn exam_structure_csv_round_trips_including_commas() {
         exam_structure_csv::ExamStructureRow { uid: "1".into(), easy: 2, medium: 1, hard: 0 },
         exam_structure_csv::ExamStructureRow { uid: "UID, with comma".into(), easy: 0, medium: 3, hard: 1 },
     ];
-    exam_structure_csv::export(path.to_str().unwrap(), &rows).unwrap();
-    let imported = exam_structure_csv::import(path.to_str().unwrap()).unwrap();
+    let cover = tauri_app_lib::services::essay_cover_template::CoverInfo {
+        subject: "Kinh tế vi mô, phần 1".into(),
+        class_info: "Hệ/Khóa: CQ K49, Mã lớp HP: 24C1ECO50100101".into(),
+        duration_minutes: "60".into(),
+        materials_note: "SINH VIÊN KHÔNG ĐƯỢC SỬ DỤNG TÀI LIỆU".into(),
+        approver: "TS. Nguyễn Văn A".into(),
+    };
+    exam_structure_csv::export(path.to_str().unwrap(), &rows, &cover).unwrap();
+    let (imported, imported_cover) = exam_structure_csv::import(path.to_str().unwrap()).unwrap();
     assert_eq!(imported.len(), 2);
     assert_eq!(imported[1].uid, "UID, with comma");
     assert_eq!(imported[1].medium, 3);
+    assert_eq!(imported_cover.subject, cover.subject);
+    assert_eq!(imported_cover.class_info, cover.class_info);
+    assert_eq!(imported_cover.duration_minutes, "60");
+    assert_eq!(imported_cover.materials_note, cover.materials_note);
+    assert_eq!(imported_cover.approver, cover.approver);
+}
+
+#[test]
+fn exam_structure_csv_imports_legacy_four_column_file() {
+    let dir = temp_dir("csv_mcq_legacy");
+    let path = dir.join("legacy.csv");
+    std::fs::write(&path, "UID,SoCauDe,SoCauTB,SoCauKho\n1,2,1,0\n2,0,3,1\n").unwrap();
+    let (imported, cover) = exam_structure_csv::import(path.to_str().unwrap()).unwrap();
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported[1].hard, 1);
+    assert_eq!(cover.duration_minutes, "90");
 }
 
 #[test]

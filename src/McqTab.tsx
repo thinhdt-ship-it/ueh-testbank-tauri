@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { api } from "./api";
+import { CoverInfoForm } from "./CoverInfoForm";
 import { DataGrid, type ColumnDef } from "./DataGrid";
-import type { BlueprintGrid, McqColumnIndices } from "./types";
+import { DEFAULT_COVER_INFO, type BlueprintGrid, type CoverInfo, type McqColumnIndices } from "./types";
 
 interface McqRow {
   values: string[];
@@ -31,6 +32,7 @@ export function McqTab() {
   const [rows, setRows] = useState<McqRow[]>([]);
   const [fontSize, setFontSize] = useState(13);
   const [status, setStatus] = useState<{ message: string; isError: boolean }>({ message: "", isError: false });
+  const [cover, setCover] = useState<CoverInfo>(DEFAULT_COVER_INFO);
 
   const setOk = (message: string) => setStatus({ message, isError: false });
   const setErr = (message: string) => setStatus({ message, isError: true });
@@ -143,7 +145,7 @@ export function McqTab() {
         medium: r.selectMedium,
         hard: r.selectHard,
       }));
-      await api.exportExamStructureCsv(path, data);
+      await api.exportExamStructureCsv(path, data, cover);
       setOk(`Đã xuất file cấu trúc đề thi: ${path}`);
     } catch (e) {
       setErr(`Lỗi khi xuất file cấu trúc đề thi: ${e}`);
@@ -159,7 +161,7 @@ export function McqTab() {
     if (!path) return;
     try {
       const imported = await api.importExamStructureCsv(path);
-      const byUid = new Map(imported.map((r) => [r.uid, r]));
+      const byUid = new Map(imported.rows.map((r) => [r.uid, r]));
       let matched = 0;
       setRows((prev) =>
         prev.map((row) => {
@@ -171,6 +173,7 @@ export function McqTab() {
           return updated;
         })
       );
+      setCover(imported.cover);
       setOk(`Đã nhập ${matched}/${rows.length} dòng từ file cấu trúc đề thi.`);
     } catch (e) {
       setErr(`Lỗi khi nhập file cấu trúc đề thi: ${e}`);
@@ -315,6 +318,13 @@ export function McqTab() {
       <p className={status.isError ? "status-error" : "status-ok"}>{status.message}</p>
 
       <DataGrid columns={columns} rowCount={rows.length} fontSize={fontSize} />
+
+      <CoverInfoForm
+        legend="Thông tin đề thi"
+        hint={'Thông tin này được lưu/nạp chung với file cấu trúc đề thi (nút "Xuất/Nhập file cấu trúc đề thi..." ở trên).'}
+        cover={cover}
+        onChange={setCover}
+      />
 
       <div className="bottom-bar">
         <button onClick={handleReset}>Reset lựa chọn</button>

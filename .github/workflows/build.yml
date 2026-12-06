@@ -18,6 +18,8 @@ jobs:
             args: "--target universal-apple-darwin"
 
     runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +47,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: ${{ matrix.args }}
+          # Tag pushes (v*) publish a public GitHub Release with the installers attached.
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: "UEH-Testbank Multiplatform ${{ github.ref_name }}"
+          releaseDraft: false
 
       - name: Upload Windows bundles
         if: matrix.platform == 'windows-latest'

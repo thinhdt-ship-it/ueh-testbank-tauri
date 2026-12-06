@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "./api";
+import { CoverInfoForm } from "./CoverInfoForm";
 import { DataGrid, type ColumnDef } from "./DataGrid";
 import { FilePickerDialog } from "./FilePickerDialog";
 import { DEFAULT_COVER_INFO, type BlueprintGrid, type CoverInfo, type EssayColumnIndices } from "./types";
@@ -28,8 +29,6 @@ export function EssayTab() {
   const [status, setStatus] = useState<{ message: string; isError: boolean }>({ message: "", isError: false });
   const [pickerRow, setPickerRow] = useState<number | null>(null);
   const [cover, setCover] = useState<CoverInfo>(DEFAULT_COVER_INFO);
-
-  const updateCover = (field: keyof CoverInfo, value: string) => setCover((prev) => ({ ...prev, [field]: value }));
 
   const setOk = (message: string) => setStatus({ message, isError: false });
   const setErr = (message: string) => setStatus({ message, isError: true });
@@ -254,34 +253,12 @@ export function EssayTab() {
 
       <DataGrid columns={columns} rowCount={rows.length} fontSize={fontSize} />
 
-      <fieldset className="cover-info-form">
-        <legend>Thông tin đề thi (dùng cho bản "thi giấy")</legend>
-        <div className="cover-info-grid">
-          <label>
-            Môn thi
-            <input value={cover.subject} onChange={(e) => updateCover("subject", e.target.value)} />
-          </label>
-          <label>
-            Hệ/Khóa, Mã lớp HP
-            <input value={cover.class_info} onChange={(e) => updateCover("class_info", e.target.value)} />
-          </label>
-          <label>
-            Thời gian làm bài (phút)
-            <input value={cover.duration_minutes} onChange={(e) => updateCover("duration_minutes", e.target.value)} />
-          </label>
-          <label>
-            Ghi chú tài liệu
-            <input value={cover.materials_note} onChange={(e) => updateCover("materials_note", e.target.value)} />
-          </label>
-          <label>
-            Người duyệt đề thi
-            <input value={cover.approver} onChange={(e) => updateCover("approver", e.target.value)} />
-          </label>
-        </div>
-        <p className="hint-text">
-          Thông tin này được lưu/nạp chung với file ánh xạ (nút "Xuất/Nhập file ánh xạ..." ở trên).
-        </p>
-      </fieldset>
+      <CoverInfoForm
+        legend={'Thông tin đề thi (dùng cho bản "thi giấy")'}
+        hint={'Thông tin này được lưu/nạp chung với file ánh xạ (nút "Xuất/Nhập file ánh xạ..." ở trên).'}
+        cover={cover}
+        onChange={setCover}
+      />
 
       <div className="bottom-bar">
         <button onClick={handleExportWord}>Xuất đề thi tự luận (Word)...</button>
