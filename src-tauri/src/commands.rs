@@ -151,7 +151,12 @@ pub fn compute_bank_counts(folder: String) -> Result<HashMap<String, BankCount>,
 }
 
 #[tauri::command]
-pub fn export_exam_word(folder: String, requests: Vec<ExamRowRequest>, output_path: String) -> Result<ExportSummary, String> {
+pub fn export_exam_word(
+    folder: String,
+    requests: Vec<ExamRowRequest>,
+    output_path: String,
+    cover: CoverInfo,
+) -> Result<ExportSummary, String> {
     let files = exam_composer::find_detail_files_as_strings(&folder);
     let extraction = exam_composer::extract_questions(&files);
     let selection = exam_composer::select_questions(&extraction.questions, &requests);
@@ -160,7 +165,13 @@ pub fn export_exam_word(folder: String, requests: Vec<ExamRowRequest>, output_pa
         return Err("Không chọn được câu hỏi nào phù hợp để xuất đề thi.".to_string());
     }
 
-    exam_composer::compose_document(&output_path, &selection.selected, &extraction.descriptions, &extraction.composer)?;
+    exam_composer::compose_document(
+        &output_path,
+        &selection.selected,
+        &extraction.descriptions,
+        &extraction.composer,
+        &cover,
+    )?;
 
     let mut warnings = extraction.warnings;
     warnings.extend(selection.warnings);

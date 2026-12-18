@@ -27,8 +27,8 @@ export const api = {
   normalizeUid: (uid: string) => invoke<string>("normalize_uid", { uid }),
   computeBankCounts: (folder: string) => invoke<Record<string, BankCount>>("compute_bank_counts", { folder }),
 
-  exportExamWord: (folder: string, requests: ExamRowRequest[], outputPath: string) =>
-    invoke<ExportSummary>("export_exam_word", { folder, requests, outputPath }),
+  exportExamWord: (folder: string, requests: ExamRowRequest[], outputPath: string, cover: CoverInfo) =>
+    invoke<ExportSummary>("export_exam_word", { folder, requests, outputPath, cover }),
   exportExamStructureCsv: (path: string, rows: ExamStructureRow[], cover: CoverInfo) =>
     invoke<void>("export_exam_structure_csv", { path, rows, cover }),
   importExamStructureCsv: (path: string) =>

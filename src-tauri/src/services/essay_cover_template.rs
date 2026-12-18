@@ -1,4 +1,4 @@
-use crate::ooxml::DocxComposer;
+use crate::ooxml::{DocxComposer, MediaRegistry};
 
 /// Values for the "{...}" fields on the official UEH exam cover sheet. Every field here was
 /// shown highlighted in the source template, meaning the lecturer (GV) fills it in before
@@ -24,11 +24,24 @@ impl Default for CoverInfo {
     }
 }
 
-pub fn write_cover_sheet_docx(output_path: &str, info: &CoverInfo, content_lines: &[String]) -> Result<(), String> {
-    let composer = DocxComposer::new();
-    let body = build_body(info, content_lines);
-    let bytes = composer.write_raw_body_docx(&body)?;
+/// `content_xml` is body-level OOXML (paragraphs, tables, drawings) placed between the student
+/// info lines and "Hết"; `composer`/`registry` must be the ones its fragments came through, so
+/// their styles, namespaces and images are carried into the output.
+pub fn write_cover_sheet_docx(
+    output_path: &str,
+    info: &CoverInfo,
+    content_xml: &str,
+    composer: &DocxComposer,
+    registry: &MediaRegistry,
+) -> Result<(), String> {
+    let body = build_body(info, content_xml);
+    let bytes = composer.write_raw_body_docx(&body, registry)?;
     std::fs::write(output_path, bytes).map_err(|e| format!("Không ghi được file: {e}"))
+}
+
+/// A plain body-text paragraph in the cover sheet's own formatting (e.g. "Câu 1:").
+pub fn content_paragraph(text: &str) -> String {
+    left(&[run(text, false, false, false, BODY_SZ)])
 }
 
 // Font sizes are in half-points (OOXML's w:sz unit), so 24 = 12pt.
@@ -41,7 +54,7 @@ const BODY_SZ: &str = "24"; // 12pt — exam content, "Hết", "DUYỆT ĐỀ TH
 /// this is what keeps the cover sheet compact instead of spread across extra vertical space.
 const TIGHT_SPACING: &str = r#"<w:spacing w:before="0" w:after="40" w:line="240" w:lineRule="auto"/>"#;
 
-fn build_body(info: &CoverInfo, content_lines: &[String]) -> String {
+fn build_body(info: &CoverInfo, content_xml: &str) -> String {
     let mut s = String::new();
 
     s.push_str(&header_table());
@@ -68,9 +81,7 @@ fn build_body(info: &CoverInfo, content_lines: &[String]) -> String {
     )]));
     s.push_str(EMPTY_P);
 
-    for line in content_lines {
-        s.push_str(&left(&[run(line, false, false, false, BODY_SZ)]));
-    }
+    s.push_str(content_xml);
 
     s.push_str(EMPTY_P);
     s.push_str(&centered(&[run("--- Hết ----", false, false, false, BODY_SZ)]));
@@ -82,7 +93,9 @@ fn build_body(info: &CoverInfo, content_lines: &[String]) -> String {
     s
 }
 
-const EMPTY_P: &str = "<w:p/>";
+// Explicit tight spacing: the output carries the source files' paragraph defaults, which would
+// otherwise make every blank line on the cover sheet taller.
+const EMPTY_P: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr></w:p>"#;
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")

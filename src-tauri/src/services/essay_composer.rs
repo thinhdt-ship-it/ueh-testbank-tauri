@@ -1,12 +1,11 @@
-use std::collections::HashMap;
-
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 
 use crate::ooxml::{
-    cell_text, find_cells, find_rows, find_tables, group_by_source_file, wrap_fragment_as_document, ComposedQuestion,
-    DescriptionBlock, DocxComposer, DocxPackage,
+    cell_text, find_cells, find_rows, find_tables, group_by_source_file, images_referenced_by, ComposedQuestion,
+    DescriptionBlock, DocxComposer, DocxPackage, MediaRegistry,
 };
+use crate::services::essay_cover_template::{content_paragraph, write_cover_sheet_docx, CoverInfo};
 
 const DESCRIPTION_MARKER: &str = "#DESC#";
 
@@ -49,7 +48,7 @@ pub fn build_exam(mappings: &[EssayMapping]) -> EssayExtractionResult {
                 }
             };
 
-            composer.collect_styles(&pkg);
+            composer.collect(&pkg);
 
             let doc = match roxmltree::Document::parse(&pkg.document_xml) {
                 Ok(d) => d,
@@ -69,7 +68,7 @@ pub fn build_exam(mappings: &[EssayMapping]) -> EssayExtractionResult {
             for table in find_tables(body) {
                 let marker = crate::ooxml::type_marker(table);
                 let raw_xml = pkg.document_xml[table.range()].to_string();
-                let images = extract_images_for_fragment(&raw_xml, &pkg.image_rels);
+                let images = images_referenced_by(&raw_xml, &pkg.image_rels);
 
                 if marker
                     .as_deref()
@@ -113,25 +112,6 @@ pub fn build_exam(mappings: &[EssayMapping]) -> EssayExtractionResult {
     EssayExtractionResult { selected, descriptions, warnings, composer }
 }
 
-fn extract_images_for_fragment(
-    raw_xml: &str,
-    image_rels: &HashMap<String, crate::ooxml::MediaPart>,
-) -> HashMap<String, crate::ooxml::MediaPart> {
-    let mut result = HashMap::new();
-    let needle = "r:embed=\"";
-    let mut remaining = raw_xml;
-    while let Some(pos) = remaining.find(needle) {
-        let after = &remaining[pos + needle.len()..];
-        let end = after.find('"').unwrap_or(after.len());
-        let rid = &after[..end];
-        if let Some(media) = image_rels.get(rid) {
-            result.insert(rid.to_string(), media.clone());
-        }
-        remaining = &after[end..];
-    }
-    result
-}
-
 pub fn compose_document(
     output_path: &str,
     extraction: &EssayExtractionResult,
@@ -143,76 +123,83 @@ pub fn compose_document(
 }
 
 /// "Paper exam" format: the official exam cover sheet (subject/duration/approver fields filled
-/// in from `cover`) followed by the exam content as plain text, grouped by source file so each
-/// file's "#DESC#" block precedes that file's own selected questions — mirrors
-/// `compose_document`'s grouping, but every table is reduced to the text it actually carries.
+/// in from `cover`) followed by the exam content, grouped by source file so each file's "#DESC#"
+/// block precedes that file's own selected questions. Only the content cells are kept, but
+/// copied whole — text, images, shapes and nested tables — not the surrounding question table.
 pub fn compose_paper_document(
     output_path: &str,
     extraction: &EssayExtractionResult,
-    cover: &crate::services::essay_cover_template::CoverInfo,
+    cover: &CoverInfo,
 ) -> Result<(), String> {
-    let mut lines: Vec<String> = Vec::new();
+    let composer = &extraction.composer;
+    let mut registry = MediaRegistry::new();
+    let mut content = String::new();
     let mut index = 1usize;
 
     for (_file, group) in group_by_source_file(&extraction.selected, &extraction.descriptions) {
         if let Some(descs) = group.descriptions {
             for d in descs {
-                lines.extend(description_content_lines(&d.raw_xml));
+                let blocks = description_content_xml(composer, &d.raw_xml)?;
+                content.push_str(&registry.register_and_patch(&blocks, &d.images));
             }
         }
         for q in group.questions {
-            lines.push(format!("Câu {index}:"));
-            lines.extend(question_content_lines(&q.raw_xml));
+            content.push_str(&content_paragraph(&format!("Câu {index}:")));
+            let blocks = question_content_xml(composer, &q.raw_xml)?;
+            content.push_str(&registry.register_and_patch(&blocks, &q.images));
             index += 1;
         }
     }
 
-    crate::services::essay_cover_template::write_cover_sheet_docx(output_path, cover, &lines)
+    write_cover_sheet_docx(output_path, cover, &content, composer, &registry)
 }
 
-fn question_content_lines(raw_xml: &str) -> Vec<String> {
-    let wrapped = wrap_fragment_as_document(raw_xml);
-    let Ok(doc) = roxmltree::Document::parse(&wrapped) else {
-        return vec![String::new()];
-    };
+/// The question's content: row 1, column 2 of its table.
+fn question_content_xml(composer: &DocxComposer, raw_xml: &str) -> Result<String, String> {
+    let wrapped = composer.wrap_fragment(raw_xml);
+    let doc = roxmltree::Document::parse(&wrapped).map_err(|e| format!("Không đọc được nội dung câu hỏi: {e}"))?;
     let Some(table) = first_table_child(doc.root_element()) else {
-        return vec![String::new()];
+        return Ok(String::new());
     };
     let rows = find_rows(table);
-    let Some(first_row) = rows.first() else {
-        return vec![String::new()];
-    };
-    let cells = find_cells(*first_row);
-    let Some(content_cell) = cells.get(1) else {
-        return vec![String::new()];
-    };
-    cell_text(*content_cell).split('\n').map(|s| s.to_string()).collect()
+    let cell = rows.first().and_then(|row| find_cells(*row).get(1).copied());
+    Ok(cell.map(|c| cell_blocks(&wrapped, c)).unwrap_or_default())
 }
 
-/// Reads every cell of a "#DESC#" table except the marker cell itself, since we don't assume a
-/// fixed layout for shared context/passage content the way question tables have one.
-fn description_content_lines(raw_xml: &str) -> Vec<String> {
-    let wrapped = wrap_fragment_as_document(raw_xml);
-    let Ok(doc) = roxmltree::Document::parse(&wrapped) else {
-        return Vec::new();
-    };
+/// Every non-empty cell of a "#DESC#" table except the marker cell itself, since we don't assume
+/// a fixed layout for shared context/passage content the way question tables have one.
+fn description_content_xml(composer: &DocxComposer, raw_xml: &str) -> Result<String, String> {
+    let wrapped = composer.wrap_fragment(raw_xml);
+    let doc = roxmltree::Document::parse(&wrapped).map_err(|e| format!("Không đọc được nội dung #DESC#: {e}"))?;
     let Some(table) = first_table_child(doc.root_element()) else {
-        return Vec::new();
+        return Ok(String::new());
     };
 
-    let mut lines = Vec::new();
+    let mut xml = String::new();
     for (r, row) in find_rows(table).iter().enumerate() {
         for (c, cell) in find_cells(*row).iter().enumerate() {
-            if r == 0 && c == 0 {
-                continue;
-            }
-            let text = cell_text(*cell);
-            if !text.trim().is_empty() {
-                lines.extend(text.split('\n').map(|s| s.to_string()));
+            if (r, c) != (0, 0) && cell_has_content(*cell) {
+                xml.push_str(&cell_blocks(&wrapped, *cell));
             }
         }
     }
-    lines
+    Ok(xml)
+}
+
+/// A cell's block-level children (paragraphs, nested tables, content controls) as raw XML from
+/// `source`, i.e. everything except its `w:tcPr`.
+fn cell_blocks(source: &str, cell: roxmltree::Node) -> String {
+    cell.children()
+        .filter(|n| n.is_element() && n.tag_name().name() != "tcPr")
+        .map(|n| &source[n.range()])
+        .collect()
+}
+
+fn cell_has_content(cell: roxmltree::Node) -> bool {
+    !cell_text(cell).trim().is_empty()
+        || cell
+            .descendants()
+            .any(|n| matches!(n.tag_name().name(), "drawing" | "pict" | "object" | "tbl"))
 }
 
 fn first_table_child<'a, 'input>(root: roxmltree::Node<'a, 'input>) -> Option<roxmltree::Node<'a, 'input>> {

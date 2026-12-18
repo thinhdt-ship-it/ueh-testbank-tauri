@@ -203,7 +203,7 @@ export function McqTab() {
     if (!path) return;
 
     try {
-      const summary = await api.exportExamWord(folder, requests, path);
+      const summary = await api.exportExamWord(folder, requests, path, cover);
       let message = `Đã xuất đề thi với ${summary.count} câu vào: ${path}`;
       if (summary.warnings.length > 0) {
         message += "\nCảnh báo:\n" + summary.warnings.join("\n");
@@ -308,6 +308,13 @@ export function McqTab() {
         <span className="folder-path">{folder}</span>
       </div>
 
+      <CoverInfoForm
+        legend="Thông tin đề thi (đưa vào file Word đề thi)"
+        hint={'Thông tin này được lưu/nạp chung với file cấu trúc đề thi (nút "Xuất/Nhập file cấu trúc đề thi..." ở trên).'}
+        cover={cover}
+        onChange={setCover}
+      />
+
       <div className="toolbar">
         <span>Cỡ chữ lưới:</span>
         <button onClick={() => adjustFont(-1)}>A-</button>
@@ -318,13 +325,6 @@ export function McqTab() {
       <p className={status.isError ? "status-error" : "status-ok"}>{status.message}</p>
 
       <DataGrid columns={columns} rowCount={rows.length} fontSize={fontSize} />
-
-      <CoverInfoForm
-        legend="Thông tin đề thi"
-        hint={'Thông tin này được lưu/nạp chung với file cấu trúc đề thi (nút "Xuất/Nhập file cấu trúc đề thi..." ở trên).'}
-        cover={cover}
-        onChange={setCover}
-      />
 
       <div className="bottom-bar">
         <button onClick={handleReset}>Reset lựa chọn</button>

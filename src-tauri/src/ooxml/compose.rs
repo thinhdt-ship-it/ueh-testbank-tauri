@@ -28,6 +28,10 @@ pub struct ComposedQuestion {
 pub struct DocxComposer {
     styles: HashMap<String, String>,
     doc_defaults: Option<String>,
+    /// (prefix, uri) declared on source `<w:document>` roots beyond `DEFAULT_NAMESPACES` — cloned
+    /// fragments (shapes, charts, ink…) use them, and an undeclared prefix makes the output unreadable.
+    extra_namespaces: Vec<(String, String)>,
+    extra_ignorable: Vec<String>,
 }
 
 impl DocxComposer {
@@ -35,7 +39,63 @@ impl DocxComposer {
         Self::default()
     }
 
-    pub fn collect_styles(&mut self, pkg: &DocxPackage) {
+    /// Gathers everything a fragment cloned from `pkg` may depend on: styles and root namespaces.
+    pub fn collect(&mut self, pkg: &DocxPackage) {
+        self.collect_namespaces(pkg);
+        self.collect_styles(pkg);
+    }
+
+    fn collect_namespaces(&mut self, pkg: &DocxPackage) {
+        let Ok(doc) = roxmltree::Document::parse(&pkg.document_xml) else {
+            return;
+        };
+        let root = doc.root_element();
+        for ns in root.namespaces() {
+            let Some(prefix) = ns.name() else { continue };
+            let known = DEFAULT_NAMESPACES.iter().any(|(p, _)| *p == prefix)
+                || self.extra_namespaces.iter().any(|(p, _)| p == prefix);
+            if !known {
+                self.extra_namespaces.push((prefix.to_string(), ns.uri().to_string()));
+            }
+        }
+        if let Some(ignorable) = root.attribute((MC_NS, "Ignorable")) {
+            for prefix in ignorable.split_whitespace() {
+                if !DEFAULT_IGNORABLE.contains(&prefix) && !self.extra_ignorable.iter().any(|p| p == prefix) {
+                    self.extra_ignorable.push(prefix.to_string());
+                }
+            }
+        }
+    }
+
+    fn root_namespace_attrs(&self) -> String {
+        let mut attrs = String::new();
+        let declared = DEFAULT_NAMESPACES
+            .iter()
+            .map(|(p, u)| (*p, *u))
+            .chain(self.extra_namespaces.iter().map(|(p, u)| (p.as_str(), u.as_str())));
+        for (prefix, uri) in declared {
+            attrs.push_str(&format!(r#" xmlns:{prefix}="{}""#, xml_escape_attr(uri)));
+        }
+        let is_declared = |p: &str| {
+            DEFAULT_NAMESPACES.iter().any(|(d, _)| *d == p) || self.extra_namespaces.iter().any(|(d, _)| d == p)
+        };
+        let ignorable: Vec<&str> = DEFAULT_IGNORABLE
+            .iter()
+            .copied()
+            .chain(self.extra_ignorable.iter().map(String::as_str))
+            .filter(|p| is_declared(p))
+            .collect();
+        attrs.push_str(&format!(r#" mc:Ignorable="{}""#, ignorable.join(" ")));
+        attrs
+    }
+
+    /// Like `wrap_fragment_as_document`, but also declares every namespace collected from the
+    /// source files, so fragments using less common prefixes still parse.
+    pub fn wrap_fragment(&self, raw_xml: &str) -> String {
+        format!("<root{}>{raw_xml}</root>", self.root_namespace_attrs())
+    }
+
+    fn collect_styles(&mut self, pkg: &DocxPackage) {
         let Some(styles_xml) = &pkg.styles_xml else {
             return;
         };
@@ -75,24 +135,7 @@ impl DocxComposer {
         heading: impl Fn(usize, &str) -> String,
     ) -> Result<Vec<u8>, String> {
         let mut registry = MediaRegistry::new();
-        let mut body = String::new();
-        let mut index = 1usize;
-
-        for (_file, group) in group_by_source_file(questions, descriptions) {
-            if let Some(descs) = group.descriptions {
-                for d in descs {
-                    body.push_str(&registry.register_and_patch(&d.raw_xml, &d.images));
-                    body.push_str(EMPTY_PARAGRAPH);
-                }
-            }
-            for q in group.questions {
-                body.push_str(&paragraph_text(&heading(index, &q.uid)));
-                body.push_str(&registry.register_and_patch(&q.raw_xml, &q.images));
-                body.push_str(EMPTY_PARAGRAPH);
-                index += 1;
-            }
-        }
-
+        let body = table_exam_body(&mut registry, questions, descriptions, heading);
         self.write_docx(&body, &registry)
     }
 
@@ -107,15 +150,17 @@ impl DocxComposer {
     }
 
     /// Wraps a caller-built body fragment (arbitrary paragraphs/tables XML, e.g. a fixed cover
-    /// sheet template) into a complete, standalone `.docx`.
-    pub fn write_raw_body_docx(&self, body_fragment: &str) -> Result<Vec<u8>, String> {
-        self.write_docx(body_fragment, &MediaRegistry::new())
+    /// sheet template) into a complete, standalone `.docx`; `registry` holds the images that
+    /// fragments patched through it refer to.
+    pub fn write_raw_body_docx(&self, body_fragment: &str, registry: &MediaRegistry) -> Result<Vec<u8>, String> {
+        self.write_docx(body_fragment, registry)
     }
 
     fn write_docx(&self, body_fragments: &str, registry: &MediaRegistry) -> Result<Vec<u8>, String> {
+        let namespaces = self.root_namespace_attrs();
         let document_xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document {DOC_NAMESPACES}>
+<w:document{namespaces}>
 <w:body>
 {body_fragments}
 <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
@@ -204,14 +249,125 @@ impl DocxComposer {
 
 const EMPTY_PARAGRAPH: &str = "<w:p/>";
 
+/// Body XML for the full-format exam: each question/description as its original `<w:tbl>`,
+/// with images registered in `registry`.
+pub fn table_exam_body(
+    registry: &mut MediaRegistry,
+    questions: &[ComposedQuestion],
+    descriptions: &[DescriptionBlock],
+    heading: impl Fn(usize, &str) -> String,
+) -> String {
+    let mut body = String::new();
+    let mut index = 1usize;
+
+    for (_file, group) in group_by_source_file(questions, descriptions) {
+        if let Some(descs) = group.descriptions {
+            for d in descs {
+                body.push_str(&registry.register_and_patch(&d.raw_xml, &d.images));
+                body.push_str(EMPTY_PARAGRAPH);
+            }
+        }
+        for q in group.questions {
+            body.push_str(&paragraph_text(&heading(index, &q.uid)));
+            body.push_str(&registry.register_and_patch(&q.raw_xml, &q.images));
+            body.push_str(EMPTY_PARAGRAPH);
+            index += 1;
+        }
+    }
+    body
+}
+
 /// A raw XML fragment sliced out of a document (e.g. one `<w:tbl>`) loses the namespace
 /// declarations that lived on its ancestor `<w:document>` root. Re-wrap it so the fragment can
 /// be parsed standalone (used when we need to re-read a previously-cloned table's text).
 pub fn wrap_fragment_as_document(raw_xml: &str) -> String {
-    format!(r#"<root {DOC_NAMESPACES}>{raw_xml}</root>"#)
+    DocxComposer::new().wrap_fragment(raw_xml)
 }
 
-const DOC_NAMESPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid" xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14 w15 w16se w16cid w16 wp14""#;
+const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+/// Always declared on the output root: the set modern Word writes, including the drawing-canvas,
+/// shape, group and ink prefixes used by diagrams drawn directly in Word.
+const DEFAULT_NAMESPACES: &[(&str, &str)] = &[
+    ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"),
+    ("w10", "urn:schemas-microsoft-com:office:word"),
+    ("w14", "http://schemas.microsoft.com/office/word/2010/wordml"),
+    ("w15", "http://schemas.microsoft.com/office/word/2012/wordml"),
+    ("w16se", "http://schemas.microsoft.com/office/word/2015/wordml/symex"),
+    ("w16cid", "http://schemas.microsoft.com/office/word/2016/wordml/cid"),
+    ("w16", "http://schemas.microsoft.com/office/word/2018/wordml"),
+    ("w16cex", "http://schemas.microsoft.com/office/word/2018/wordml/cex"),
+    ("wp14", "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing"),
+    ("wp", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"),
+    ("wpc", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"),
+    ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"),
+    ("wpi", "http://schemas.microsoft.com/office/word/2010/wordprocessingInk"),
+    ("wps", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"),
+    ("wne", "http://schemas.microsoft.com/office/word/2006/wordml"),
+    ("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
+    ("m", "http://schemas.openxmlformats.org/officeDocument/2006/math"),
+    ("v", "urn:schemas-microsoft-com:vml"),
+    ("o", "urn:schemas-microsoft-com:office:office"),
+    ("a", "http://schemas.openxmlformats.org/drawingml/2006/main"),
+    ("pic", "http://schemas.openxmlformats.org/drawingml/2006/picture"),
+    ("mc", MC_NS),
+];
+
+const DEFAULT_IGNORABLE: &[&str] = &["w14", "w15", "w16se", "w16cid", "w16", "w16cex", "wp14"];
+
+fn xml_escape_attr(s: &str) -> String {
+    xml_escape(s).replace('"', "&quot;")
+}
+
+/// Rewrites every relationship reference (`r:embed="…"` for DrawingML, `r:id="…"` for VML
+/// image data) in `raw_xml`; `map` returns the replacement id, or `None` to keep it unchanged.
+fn rewrite_rel_refs(raw_xml: &str, mut map: impl FnMut(&str) -> Option<String>) -> String {
+    const NEEDLES: [&str; 2] = ["r:embed=\"", "r:id=\""];
+    let mut result = String::with_capacity(raw_xml.len());
+    let mut rest = raw_xml;
+    loop {
+        let next = NEEDLES
+            .iter()
+            .filter_map(|n| find_attr(rest, n).map(|pos| (pos, n.len())))
+            .min_by_key(|(pos, _)| *pos);
+        let Some((pos, needle_len)) = next else {
+            result.push_str(rest);
+            return result;
+        };
+        let value_start = pos + needle_len;
+        result.push_str(&rest[..value_start]);
+        let after = &rest[value_start..];
+        let end = after.find('"').unwrap_or(after.len());
+        let old = &after[..end];
+        result.push_str(&map(old).unwrap_or_else(|| old.to_string()));
+        rest = &after[end..];
+    }
+}
+
+/// Finds `needle` only where it starts a whole attribute name (preceded by whitespace).
+fn find_attr(haystack: &str, needle: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let abs = offset + pos;
+        if abs > 0 && haystack.as_bytes()[abs - 1].is_ascii_whitespace() {
+            return Some(abs);
+        }
+        offset = abs + needle.len();
+    }
+    None
+}
+
+/// The image relationships of `images` (keyed by source rId) that `raw_xml` actually refers to.
+pub fn images_referenced_by(raw_xml: &str, images: &HashMap<String, MediaPart>) -> HashMap<String, MediaPart> {
+    let mut found = HashMap::new();
+    rewrite_rel_refs(raw_xml, |rid| {
+        if let Some(media) = images.get(rid) {
+            found.insert(rid.to_string(), media.clone());
+        }
+        None
+    });
+    found
+}
 
 fn write_entry<W: Write + std::io::Seek>(
     zip: &mut ZipWriter<W>,
@@ -238,66 +394,48 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-struct MediaRegistry {
+pub struct MediaRegistry {
     next_id: u32,
     items: Vec<(String, String, MediaPart)>,
 }
 
+impl Default for MediaRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MediaRegistry {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             next_id: 1,
             items: Vec::new(),
         }
     }
 
-    /// Finds every `r:embed="rIdX"` inside `raw_xml`, and for each one found in `images`,
-    /// registers a new unique media part and rewrites the attribute to point at it.
-    fn register_and_patch(&mut self, raw_xml: &str, images: &HashMap<String, MediaPart>) -> String {
+    /// For every image reference in `raw_xml` found in `images`, registers a new unique media
+    /// part and rewrites the reference to point at it.
+    pub fn register_and_patch(&mut self, raw_xml: &str, images: &HashMap<String, MediaPart>) -> String {
         if images.is_empty() {
             return raw_xml.to_string();
         }
-
-        let mut result = String::with_capacity(raw_xml.len());
-        let mut remaining = raw_xml;
-        let needle = "r:embed=\"";
         let mut local_map: HashMap<String, String> = HashMap::new();
-
-        loop {
-            match remaining.find(needle) {
-                None => {
-                    result.push_str(remaining);
-                    break;
-                }
-                Some(pos) => {
-                    let (before, after_needle_start) = remaining.split_at(pos + needle.len());
-                    result.push_str(before);
-
-                    let end = after_needle_start.find('"').unwrap_or(after_needle_start.len());
-                    let old_rid = &after_needle_start[..end];
-
-                    let new_rid = match images.get(old_rid) {
-                        Some(media) => local_map
-                            .entry(old_rid.to_string())
-                            .or_insert_with(|| {
-                                let ext = ext_for_content_type(&media.content_type);
-                                let filename = format!("image{}.{}", self.next_id, ext);
-                                let rid = format!("rIdImg{}", self.next_id);
-                                self.next_id += 1;
-                                self.items.push((rid.clone(), filename, media.clone()));
-                                rid
-                            })
-                            .clone(),
-                        None => old_rid.to_string(),
-                    };
-
-                    result.push_str(&new_rid);
-                    remaining = &after_needle_start[end..];
-                }
-            }
-        }
-
-        result
+        rewrite_rel_refs(raw_xml, |old_rid| {
+            let media = images.get(old_rid)?;
+            Some(
+                local_map
+                    .entry(old_rid.to_string())
+                    .or_insert_with(|| {
+                        let ext = ext_for_content_type(&media.content_type);
+                        let filename = format!("image{}.{}", self.next_id, ext);
+                        let rid = format!("rIdImg{}", self.next_id);
+                        self.next_id += 1;
+                        self.items.push((rid.clone(), filename, media.clone()));
+                        rid
+                    })
+                    .clone(),
+            )
+        })
     }
 }
 
